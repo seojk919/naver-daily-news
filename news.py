@@ -1,4 +1,5 @@
 import os, json, re, html, smtplib, ssl
+from difflib import SequenceMatcher
 from datetime import datetime, timedelta, time
 from zoneinfo import ZoneInfo
 from email.utils import parsedate_to_datetime
@@ -40,6 +41,60 @@ def relevant(title, description):
         return True
     return bool(re.search(BRANDS, title) and re.search(CORPORATE_RISK, combined))
 
+DIRECT = {
+    "음식물처리기": PRODUCT,
+    "로봇청소기": r"로봇\s*청소기|로봇\s*물걸레\s*청소기",
+    "냉장고": r"냉장고",
+    "김치냉장고": r"김치\s*냉장고|딤채",
+    "TV(UHD-TV)": r"(?<![A-Za-z])TV(?![A-Za-z])|텔레비전",
+    "공기청정기": r"공기\s*청정기",
+    "안마의자": r"안마\s*의자|마사지\s*의자",
+}
+OFF_TOPIC = r"게임|인크리멘탈|로봇팔|로봇\s*팔|휴머노이드|산업용\s*로봇|브랜드\s*체험공간|어나더\s*캠퍼스|방송\s*편성|예능|드라마|시청률|OTT|냉장고를\s*부탁해"
+PRODUCT_ACTION = r"출시|신제품|신형|신모델|모델|판매|구매|렌탈|구독|할인|행사|프로모션|가격|수요|시장|점유율|리콜|결함|고장|불량|화재|안전|인증|소음|성능|기능|사용|후기|만족|불만|비교|추천|수리|서비스|지원금|보조금|필터|흡입|세척|화질|패널|냉각|용량|공급|생산|수출|전기료|에너지|특허|기술"
+def focused(name, title, description, brands):
+    direct = DIRECT[name]
+    if re.search(brands, title, re.I) and re.search(CORPORATE_RISK, title):
+        return True
+    if re.search(OFF_TOPIC, title, re.I) and not re.search(direct, title, re.I):
+        return False
+    if name == "TV(UHD-TV)" and re.search(r"방송|예능|드라마|시청률|OTT|프로그램|채널|출연", title) and not re.search(r"UHD|4K|OLED|QLED|화질|패널|TV\s*(?:판매|렌탈|구독|신제품|출시)", title, re.I):
+        return False
+    if name == "음식물처리기" and not relevant(title, description):
+        return False
+    if name == "냉장고":
+        title = re.sub(r"김치\s*냉장고|딤채", "", title)
+        description = re.sub(r"김치\s*냉장고|딤채", "", description)
+    return bool(re.search(direct, title, re.I) and re.search(PRODUCT_ACTION, title + " " + description, re.I) or
+                re.search(direct, description, re.I) and re.search(PRODUCT_ACTION, title, re.I) and
+                re.search(brands, title, re.I) and not re.search(OFF_TOPIC, title, re.I) and
+                re.search(r"신제품|신모델|리콜|결함|판매\s*중단|할인|프로모션|출시|렌탈|구독", title))
+
+def norm(s):
+    return re.sub(r"[\W_]+", "", s.lower())
+
+def grams(s):
+    s = norm(s)
+    return {s[i:i+3] for i in range(max(0, len(s)-2))}
+
+def duplicate(title, description, previous_title, previous_description):
+    a, b = norm(title), norm(previous_title)
+    if a == b or (min(len(a), len(b)) >= 16 and (a in b or b in a)):
+        return True
+    if SequenceMatcher(None, a, b, autojunk=False).ratio() >= .71:
+        return True
+    x, y = grams(title), grams(previous_title)
+    if x and y and len(x & y) / min(len(x), len(y)) >= .68:
+        return True
+    x, y = grams(description), grams(previous_description)
+    if len(x) >= 25 and len(y) >= 25 and len(x & y) / min(len(x), len(y)) >= .75:
+        return True
+    # Distinctive named campaign/event repeated across differently worded headlines.
+    for phrase in re.findall(r"['‘“「\"]([^'’”」\"]{5,40})['’”」\"]", title):
+        if norm(phrase) in b and len(grams(title) & grams(previous_title)) >= 5:
+            return True
+    return False
+
 def classify(title, description):
     for label, pattern in TOPICS:
         if re.search(pattern, title + " " + description):
@@ -71,6 +126,7 @@ def collect(start, end, category):
         product = "TV" if name == "TV(UHD-TV)" else name
         keywords = keywords + [f"{brand} {product}" for brand in brand_names]
     seen, titles, articles = set(), set(), []
+    fingerprints = []
     for keyword in dict.fromkeys(keywords):
         for offset in range(1, 1000, 100):
             params = urlencode(dict(query=keyword, display=100, start=offset, sort="date"))
@@ -93,14 +149,14 @@ def collect(start, end, category):
                 from urllib.parse import urlsplit
                 source = urlsplit(link).hostname or "매체 미확인"
                 description = html.unescape(re.sub(r"<[^>]+>", "", item.get("description", "")))
-                combined = title + " " + description
-                matches = relevant(title, description) if name == "음식물처리기" else bool(re.search(pattern, combined, re.I))
-                if name == "냉장고" and re.search(r"김치\s*냉장고|딤채", combined) and not re.search(r"(?<!김치)(?<!김치 )냉장고", combined):
+                matches = focused(name, title, description, brands)
+                if matches and any(duplicate(title, description, t, d) for t, d in fingerprints):
                     matches = False
                 if not matches:
                     seen.discard(link)
                     titles.discard(key)
                     continue
+                fingerprints.append((title, description))
                 articles.append((date, title, source, link, classify(title, description)))
             if len(items) < 100 or parsedate_to_datetime(items[-1]["pubDate"]).astimezone(KST) < start:
                 break
@@ -127,6 +183,8 @@ def main():
     else:
         body = f"조회 기간: {start:%Y-%m-%d %H:%M} ~ {end:%Y-%m-%d %H:%M} (KST)\n\n"
         all_articles = []
+        mailed_links = set()
+        mailed_titles = []
         for index, category in enumerate(CATEGORIES, 1):
             name = category[0]
             body += f"{'=' * 35}\n{index}. {name}\n{'=' * 35}\n"
@@ -136,9 +194,18 @@ def main():
                 print(f"Search failed for {name}: {type(exc).__name__}")
                 body += "뉴스 조회 실패: 해당 품목의 결과를 확인할 수 없습니다.\n\n"
                 continue
+            unique_articles = []
+            for article in articles:
+                _, title, _, link, _ = article
+                if link in mailed_links or any(duplicate(title, '', t, '') for t in mailed_titles):
+                    continue
+                mailed_links.add(link)
+                mailed_titles.append(title)
+                unique_articles.append(article)
+            articles = unique_articles
             all_articles.extend(articles)
             for label in [x[0] for x in TOPICS] + ["기타 제품 동향"]:
-                rows = [f"{title} | {source} | {link}" for _, title, source, link, topic in articles if topic == label]
+                rows = [f"{title} | {link}" for _, title, source, link, topic in articles if topic == label]
                 if rows:
                     body += f"[{label}]\n" + "\n".join(rows) + "\n\n"
             if not articles:
