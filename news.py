@@ -22,6 +22,16 @@ TOPICS = [
     ("기업·제품 정책", r"투자|실적|소송|제재|협약|제휴|인증|규제|공급|수출"),
 ]
 
+CATEGORIES = [
+    ("음식물처리기", KEYWORDS, PRODUCT, BRANDS),
+    ("로봇청소기", ["로봇청소기", "로봇 청소기"], r"로봇\s*청소기|로보락|로봇\s*물걸레", r"로보락|LG|엘지|다이슨"),
+    ("냉장고", ["냉장고"], r"냉장고", r"삼성|LG|엘지"),
+    ("김치냉장고", ["김치냉장고", "김치 냉장고"], r"김치\s*냉장고|딤채", r"LG|엘지|삼성|미닉스|락앤락|큐밍"),
+    ("TV(UHD-TV)", ["UHD TV", "UHD-TV", "4K TV", "TV 신제품", "TV 렌탈", "OLED TV", "QLED TV"], r"(?:UHD|4K|8K|OLED|QLED|LCD|LED|스마트|미니LED)\s*[- ]?\s*TV|(?:삼성|LG|엘지|가전|프리미엄|대형)\s*TV|텔레비전|TV\s*(?:신제품|렌탈|구독|출시|판매|할인|시장|패널|화질|리콜|고장)", r"LG|엘지|삼성"),
+    ("공기청정기", ["공기청정기", "공기 청정기"], r"공기\s*청정기|공기\s*청정\s*제품", r"LG|엘지|삼성|다이슨|위닉스"),
+    ("안마의자", ["안마의자", "마사지 의자"], r"안마\s*의자|마사지\s*의자|헬스케어\s*안마|바디프렌드", r"브람스|누하스|코지마|세라젬"),
+]
+
 def relevant(title, description):
     combined = title + " " + description
     if re.search(PRODUCT, combined):
@@ -54,9 +64,14 @@ def summarize(articles):
     headline = next(a[1] for a in articles if a[4] == label)
     return f"오늘의 핵심은 ‘{headline}’ 보도로, 헬로렌탈은 {angles[label]}할 필요가 있으며 실제 소비자 여론과 판매 전망은 별도 검증이 필요합니다."
 
-def collect(start, end):
+def collect(start, end, category):
+    name, keywords, pattern, brands = category
+    if name != "음식물처리기":
+        brand_names = brands.split("|")
+        product = "TV" if name == "TV(UHD-TV)" else name
+        keywords = keywords + [f"{brand} {product}" for brand in brand_names]
     seen, titles, articles = set(), set(), []
-    for keyword in KEYWORDS:
+    for keyword in dict.fromkeys(keywords):
         for offset in range(1, 1000, 100):
             params = urlencode(dict(query=keyword, display=100, start=offset, sort="date"))
             req = Request("https://naverapihub.apigw.ntruss.com/search/v1/news?" + params, headers={
@@ -78,7 +93,11 @@ def collect(start, end):
                 from urllib.parse import urlsplit
                 source = urlsplit(link).hostname or "매체 미확인"
                 description = html.unescape(re.sub(r"<[^>]+>", "", item.get("description", "")))
-                if not relevant(title, description):
+                combined = title + " " + description
+                matches = relevant(title, description) if name == "음식물처리기" else bool(re.search(pattern, combined, re.I))
+                if name == "냉장고" and re.search(r"김치\s*냉장고|딤채", combined) and not re.search(r"(?<!김치)(?<!김치 )냉장고", combined):
+                    matches = False
+                if not matches:
                     seen.discard(link)
                     titles.discard(key)
                     continue
@@ -87,7 +106,14 @@ def collect(start, end):
                 break
         else:
             print("Warning: search pagination limit reached")
-    return sorted(articles, reverse=True)
+    priority = {label: i for i, (label, _) in enumerate(TOPICS)}
+    def rank(article):
+        date, title, _, _, topic = article
+        brand_rank = 0 if re.search(brands, title, re.I) else 1
+        if name == "공기청정기" and re.search(r"LG|엘지", title, re.I):
+            brand_rank = -1
+        return (priority.get(topic, len(TOPICS)), brand_rank, -date.timestamp())
+    return sorted(articles, key=rank)
 
 def main():
     now = datetime.now(KST)
@@ -99,17 +125,28 @@ def main():
     if test:
         body = "테스트 알림입니다. 평일 오전 9시 30분 뉴스 브리핑이 예정되어 있습니다."
     else:
-        articles = collect(start, end)
         body = f"조회 기간: {start:%Y-%m-%d %H:%M} ~ {end:%Y-%m-%d %H:%M} (KST)\n\n"
-        for label in [x[0] for x in TOPICS] + ["기타 제품 동향"]:
-            rows = [f"{title} | {source} | {link}" for _, title, source, link, topic in articles if topic == label]
-            if rows:
-                body += f"[{label}]\n" + "\n".join(rows) + "\n\n"
-        if not articles:
-            body += "신규 기사 없음\n\n"
-        body += "[오늘의 핵심 한 줄 | 헬로렌탈 상품 전략]\n" + summarize(articles)
+        all_articles = []
+        for index, category in enumerate(CATEGORIES, 1):
+            name = category[0]
+            body += f"{'=' * 35}\n{index}. {name}\n{'=' * 35}\n"
+            try:
+                articles = collect(start, end, category)
+            except Exception as exc:
+                print(f"Search failed for {name}: {type(exc).__name__}")
+                body += "뉴스 조회 실패: 해당 품목의 결과를 확인할 수 없습니다.\n\n"
+                continue
+            all_articles.extend(articles)
+            for label in [x[0] for x in TOPICS] + ["기타 제품 동향"]:
+                rows = [f"{title} | {source} | {link}" for _, title, source, link, topic in articles if topic == label]
+                if rows:
+                    body += f"[{label}]\n" + "\n".join(rows) + "\n\n"
+            if not articles:
+                body += "신규 관련 기사 없음\n\n"
+            body += "[품목별 핵심 한 줄]\n" + summarize(articles) + "\n\n"
+        body += "[오늘의 종합 핵심 | 헬로렌탈 상품 전략]\n" + (summarize(all_articles) if all_articles else "수집된 관련 기사가 없으며, 조회 실패 품목은 별도 확인이 필요합니다.")
     msg = EmailMessage()
-    msg["Subject"] = ("[테스트] " if test else "") + f"음식물처리기 데일리 뉴스 {now:%Y-%m-%d}"
+    msg["Subject"] = ("[테스트] " if test else "") + f"헬로렌탈 가전 7개 품목 데일리 뉴스 {now:%Y-%m-%d}"
     msg["From"] = os.environ["GMAIL_ADDRESS"]
     msg["To"] = os.environ["RECIPIENT_EMAIL"]
     msg.set_content(body)
