@@ -14,7 +14,7 @@ def collect(start, end):
     for keyword in KEYWORDS:
         for offset in range(1, 1000, 100):
             params = urlencode(dict(query=keyword, display=100, start=offset, sort="date"))
-            req = Request("https://naveropenapi.apigw.ntruss.com/search/v1/news?" + params, headers={
+            req = Request("https://naverapihub.apigw.ntruss.com/search/v1/news?" + params, headers={
                 "X-NCP-APIGW-API-KEY-ID": os.environ["NAVER_CLIENT_ID"],
                 "X-NCP-APIGW-API-KEY": os.environ["NAVER_CLIENT_SECRET"]})
             with urlopen(req, timeout=30) as response:
