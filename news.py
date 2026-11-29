@@ -173,13 +173,13 @@ def collect(start, end, category):
 
 def main():
     now = datetime.now(KST)
-    end = datetime.combine(now.date(), time(9, 30), KST)
+    end = datetime.combine(now.date(), time(9, 0), KST)
     if os.environ.get("MANUAL_RUN") == "true":
         end = now
     start = end - timedelta(days=3 if end.weekday() == 0 else 1)
     test = os.environ.get("TEST_ONLY") == "true"
     if test:
-        body = "테스트 알림입니다. 평일 오전 9시 30분 뉴스 브리핑이 예정되어 있습니다."
+        body = "테스트 알림입니다. 평일 오전 9시 뉴스 브리핑이 예정되어 있습니다."
     else:
         body = f"조회 기간: {start:%Y-%m-%d %H:%M} ~ {end:%Y-%m-%d %H:%M} (KST)\n\n"
         all_articles = []
