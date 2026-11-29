@@ -7,7 +7,30 @@ from urllib.request import Request, urlopen
 from urllib.parse import urlencode
 
 KST = ZoneInfo("Asia/Seoul")
-KEYWORDS = ["음식물처리기렌탈", "음식물처리기", "휴렉", "미닉스", "스마트카라"]
+KEYWORDS = ["음식물처리기렌탈", "음식물처리기", "음처기", "휴렉", "위닉스", "미닉스", "스마트카라"]
+
+TOPICS = [
+    ("제품 문제·안전", r"리콜|화재|폭발|고장|결함|불량|악취|피해|민원|안전사고|소비자원|환불|불법"),
+    ("신제품·기술", r"신제품|신모델|출시|신기술|특허|공개|론칭|런칭"),
+    ("기업 이슈", r"인수|합병|투자|실적|매출|적자|흑자|소송|논란|제재|협약|제휴|대표이사|상장|파산|공장|수출"),
+]
+
+def classify(title, description):
+    for label, pattern in TOPICS:
+        if re.search(pattern, title + " " + description):
+            return label
+    return "기타"
+
+def summarize(articles):
+    if not articles:
+        return "조회 기간에 신규 기사가 확인되지 않았습니다."
+    counts = {label: sum(a[4] == label for a in articles) for label, _ in TOPICS}
+    label = max(counts, key=counts.get)
+    if not counts[label]:
+        return "주요 이슈 유형에 해당하는 기사가 확인되지 않았으며, 기사만으로 소비자 반응을 판단하기 어렵습니다."
+    headline = next(a[1] for a in articles if a[4] == label)
+    angle = {"제품 문제·안전": "안전성과 제품 신뢰도", "신제품·기술": "제품 차별화와 구매 선택지", "기업 이슈": "경쟁사 동향과 시장 변화"}[label]
+    return f"이번 뉴스에서는 {label} 관련 보도({counts[label]}건, 주요 기사: ‘{headline}’)가 주목되며, {angle}를 살펴볼 필요가 있지만 실제 소비자 여론은 확인되지 않았습니다."
 
 def collect(start, end):
     seen, titles, articles = set(), set(), []
@@ -32,7 +55,12 @@ def collect(start, end):
                 titles.add(key)
                 from urllib.parse import urlsplit
                 source = urlsplit(link).hostname or "매체 미확인"
-                articles.append((date, title, source, link))
+                description = html.unescape(re.sub(r"<[^>]+>", "", item.get("description", "")))
+                if keyword in ("휴렉", "위닉스", "미닉스", "스마트카라") and not re.search(r"음식물\s*(?:쓰레기|처리|분쇄|건조)|음처기", title + " " + description) and classify(title, description) != "기업 이슈":
+                    seen.discard(link)
+                    titles.discard(key)
+                    continue
+                articles.append((date, title, source, link, classify(title, description)))
             if len(items) < 100 or parsedate_to_datetime(items[-1]["pubDate"]).astimezone(KST) < start:
                 break
         else:
@@ -51,7 +79,13 @@ def main():
     else:
         articles = collect(start, end)
         body = f"조회 기간: {start:%Y-%m-%d %H:%M} ~ {end:%Y-%m-%d %H:%M} (KST)\n\n"
-        body += "\n".join(f"{title} | {source} | {link}" for _, title, source, link in articles) or "신규 기사 없음"
+        for label in [x[0] for x in TOPICS] + ["기타"]:
+            rows = [f"{title} | {source} | {link}" for _, title, source, link, topic in articles if topic == label]
+            if rows:
+                body += f"[{label}]\n" + "\n".join(rows) + "\n\n"
+        if not articles:
+            body += "신규 기사 없음\n\n"
+        body += "[오늘의 핵심 한 줄]\n" + summarize(articles)
     msg = EmailMessage()
     msg["Subject"] = ("[테스트] " if test else "") + f"음식물처리기 데일리 뉴스 {now:%Y-%m-%d}"
     msg["From"] = os.environ["GMAIL_ADDRESS"]
