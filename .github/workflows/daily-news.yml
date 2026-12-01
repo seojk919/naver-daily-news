@@ -8,6 +8,9 @@ on:
         description: 'Send test email only'
         type: boolean
         default: true
+concurrency:
+  group: daily-news-history
+  cancel-in-progress: false
 permissions:
   contents: read
 jobs:
@@ -19,6 +22,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - uses: actions/cache/restore@v4
+        with:
+          path: .news-history
+          key: news-history-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: news-history-
       - run: python news.py
         env:
           NAVER_CLIENT_ID: ${{ secrets.NAVER_CLIENT_ID }}
@@ -28,3 +36,8 @@ jobs:
           RECIPIENT_EMAIL: ${{ secrets.RECIPIENT_EMAIL }}
           TEST_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.test_only }}
           MANUAL_RUN: ${{ github.event_name == 'workflow_dispatch' }}
+      - uses: actions/cache/save@v4
+        if: ${{ success() && (github.event_name != 'workflow_dispatch' || !inputs.test_only) }}
+        with:
+          path: .news-history
+          key: news-history-${{ github.run_id }}-${{ github.run_attempt }}
