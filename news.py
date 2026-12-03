@@ -55,6 +55,11 @@ OFF_TOPIC = r"게임|인크리멘탈|로봇팔|로봇\s*팔|휴머노이드|산�
 PRODUCT_ACTION = r"출시|신제품|신형|신모델|모델|판매|구매|렌탈|구독|할인|행사|프로모션|가격|수요|시장|점유율|리콜|결함|고장|불량|화재|안전|인증|소음|성능|기능|사용|후기|만족|불만|비교|추천|수리|서비스|지원금|보조금|필터|흡입|세척|화질|패널|냉각|용량|공급|생산|수출|전기료|에너지|특허|기술"
 def focused(name, title, description, brands):
     direct = DIRECT[name]
+    if name == "TV(UHD-TV)":
+        if re.search(r"TV\s*플러스|TV\s*Plus|\bFAST\b|숏폼|콘텐츠|컨텐츠|무료\s*방송|채널\s*(?:추가|확대|편성)|OTT|드라마|예능|시청률|프로그램\s*편성", title, re.I):
+            return False
+        if not re.search(r"신제품|신형|신모델|출시|판매|구매|렌탈|구독|할인|가격|프로모션|수요|시장|점유율|출하|리콜|결함|고장|불량|화재|안전|화질|패널|해상도|디스플레이|생산|공급|수출|관세|전기료|에너지|성능|기술|비교|추천|후기|소비자|완판", title, re.I) and not re.search(CORPORATE_RISK, title):
+            return False
     if re.search(r'나눔\s*냉장고|공유\s*냉장고|냉장고\s*자리\s*없|실온\s*간편식|냉장고\s*없이|라면.*기부|기부.*라면|식품\s*나눔', title):
         return False
     if re.search(r'간편식|밀키트|레시피|식재료|도시락|반찬|라면|떡볶이|기부|나눔', title) and not re.search(r'냉장고.{0,20}(?:출시|신제품|렌탈|구독|리콜|결함|화재|판매)|음식물\s*처리기|김치\s*냉장고.{0,20}(?:출시|완판|판매)', title):
@@ -84,6 +89,14 @@ def grams(s):
 
 def duplicate(title, description, previous_title, previous_description):
     a, b = norm(title), norm(previous_title)
+    # Match co-branded card campaigns even when headlines use different wording.
+    for brand in ("코지마", "브람스", "누하스", "세라젬", "바디프렌드", "쿠쿠", "LG", "삼성"):
+        for issuer in ("신한", "국민", "KB국민", "삼성", "현대", "롯데", "하나", "우리", "BC", "농협"):
+            def card_event(t):
+                return brand.lower() in t.lower() and re.search(issuer + r"\s*(?:제휴\s*)?카드", t, re.I) and re.search(r"제휴|할인|출시|선봬|렌탈|구독|혜택", t)
+            if card_event(title) and card_event(previous_title):
+                if not (bool(re.search(r"종료|중단|변경|연장", title)) != bool(re.search(r"종료|중단|변경|연장", previous_title))):
+                    return True
     event_patterns = [r'초도\s*물량|완판|전량\s*소진', r'연말\s*패키지|잘잘잘', r'화재|불이\s*나|발화', r'폭발']
     anchors = [r'미닉스', r'어글리어스', r'쿠쿠', r'고메큐브', r'부산', r'로보락']
     update = r'리콜|조사\s*결과|원인\s*규명|판매\s*중단|보상\s*발표|수사\s*결과'
